@@ -1545,5 +1545,194 @@ finally{endProgress();}
 }
 window.addEventListener('resize',()=>{if(document.getElementById('preview-modal').classList.contains('active'))renderPreviewPage();});
 </script>
+<!-- ============ MARK (colour + star) & COPY-LOCK ADD-ON ============ -->
+<style>
+.mark-wrap{position:relative;display:inline-flex}
+.mark-btn{display:inline-flex;align-items:center;gap:.35rem;border:0;cursor:pointer;font-family:inherit;font-weight:700;font-size:.74rem;color:var(--ink-2);padding:.3rem .62rem;border-radius:999px;background:rgba(255,255,255,.78);box-shadow:3px 3px 8px rgba(150,163,189,.28),-2px -2px 5px #fff;transition:all .18s}
+.mark-btn:hover{color:var(--indigo-d);transform:translateY(-1px)}
+.mark-wrap.marked .mark-btn{color:var(--indigo-d);background:#fff;box-shadow:0 0 0 1.5px rgba(107,92,255,.35),3px 3px 8px rgba(150,163,189,.3)}
+.mark-dot{width:12px;height:12px;border-radius:4px;box-shadow:inset 0 -1px 2px rgba(0,0,0,.18),0 1px 2px rgba(60,74,110,.25)}
+.mark-txt{letter-spacing:.5px}
+.mark-menu{display:none;position:absolute;left:0;top:calc(100% + 6px);z-index:70;width:214px;padding:.6rem .65rem;border-radius:16px;background:linear-gradient(160deg,#fbfdff,#eef1fa);box-shadow:0 18px 36px -12px rgba(60,74,110,.5),inset 1px 1px 2px #fff;border:1px solid rgba(255,255,255,.9)}
+.mark-wrap.open .mark-menu{display:block;animation:markIn .16s ease both}
+.mark-menu.up{top:auto;bottom:calc(100% + 6px)}
+@keyframes markIn{from{opacity:0;transform:translateY(-4px)}to{opacity:1;transform:none}}
+.mark-sec+.mark-sec{margin-top:.5rem}
+.mark-label{display:block;font-size:.66rem;font-weight:800;letter-spacing:.08em;text-transform:uppercase;color:var(--ink-3);margin-bottom:.3rem}
+.star-row{display:flex;gap:4px}
+.star-btn{flex:1;border:0;cursor:pointer;font-family:inherit;font-weight:800;font-size:.76rem;color:var(--ink-3);padding:.32rem 0;border-radius:9px;background:rgba(255,255,255,.85);box-shadow:inset 0 0 0 1px rgba(150,163,189,.25);transition:all .15s}
+.star-btn:hover{color:#b45309;background:#fff7e6}
+.star-btn.active{color:#fff;background:linear-gradient(150deg,#ffc861,#f59e0b);box-shadow:0 3px 8px -3px rgba(245,158,11,.7)}
+.star-btn.none{flex:0 0 30px;color:var(--rose)}
+.mark-done{margin-top:.55rem;width:100%;border:0;cursor:pointer;font-family:inherit;font-weight:700;font-size:.74rem;color:var(--indigo-d);padding:.35rem;border-radius:9px;background:rgba(107,92,255,.1)}
+.q-stars{margin-left:.4rem;font-size:.92em;letter-spacing:1px;white-space:nowrap}
+.pdf-stars{margin-left:6px;font-size:.92em;letter-spacing:1px;white-space:nowrap;color:inherit}
+</style>
+<script>
+(function(){
+'use strict';
+/* ---------- state ---------- */
+const MARK_KEY='whyx-pdf-marks', OWNER_PW='WHYX-Arif-owner-01';
+let markStore={},questionStars=new Map(),copyLock=true;
+try{markStore=JSON.parse(localStorage.getItem(MARK_KEY)||'{}');}catch(e){}
+try{const v=localStorage.getItem('whyx-pdf-copylock');if(v!==null)copyLock=v==='1';}catch(e){}
+const orig={list:renderQuestionList,item:renderQuestionItem,block:makeBlock,mcq:makeMcqBlock,exp:exportPdf,open:openPDFModal,col:setQuestionColor};
+/* ---------- helpers ---------- */
+const sid=q=>String(q.id!==undefined?q.id:q);
+const mkey=id=>currentSource+'|'+currentClass+'|'+sid(id);
+const starOf=id=>questionStars.get(sid(id))||0;
+const colorOf=id=>questionColors.get(sid(id))||'default';
+const hexOf=id=>{const c=colorOf(id);return c==='default'?null:(COLOR_MAP[c]||null);};
+function saveMarks(){try{localStorage.setItem(MARK_KEY,JSON.stringify(markStore));}catch(e){}}
+function persist(id){const k=mkey(id),c=colorOf(id),s=starOf(id),m={};if(c!=='default')m.c=c;if(s)m.s=s;if(m.c||m.s)markStore[k]=m;else delete markStore[k];saveMarks();}
+function restoreMarks(){questionStars.clear();allQuestions.forEach(q=>{const m=markStore[mkey(q.id)];if(!m)return;if(m.s)questionStars.set(String(q.id),m.s);if(m.c&&m.c!=='default')questionColors.set(String(q.id),m.c);});}
+function starStr(n){return n?'★'.repeat(n):'';}
+/* ---------- per-question colour (notes + mcq) ---------- */
+window.resolveColor=function(q){
+const per=questionColors.get(String(q.id));
+if(per&&per!=='default')return COLOR_MAP[per]||null;
+if(isMcq())return null;                       /* MCQ default stays deep black */
+return (globalColor&&globalColor!=='default')?(COLOR_MAP[globalColor]||null):null;
+};
+/* ---------- dropdown markup ---------- */
+function markControls(id){
+const c=colorOf(id),s=starOf(id),col=COLORS.find(x=>x.id===c)||COLORS[0];
+const sw=COLORS.map(x=>`<button class="swatch ${x.id==='default'?'grad':''} ${c===x.id?'active':''}" data-color="${x.id}" style="background:${x.css}" title="${x.label}" onclick="setQuestionColor('${id}','${x.id}')"></button>`).join('');
+const st=[1,2,3,4,5].map(n=>`<button class="star-btn ${s===n?'active':''}" data-star="${n}" onclick="setStar('${id}',${n})">${n}</button>`).join('');
+return `<div class="mark-wrap ${(s||c!=='default')?'marked':''}" data-mark-id="${id}">
+<button class="mark-btn" onclick="toggleMarkMenu(event,'${id}')"><span class="mark-dot" style="background:${col.css}"></span><span class="mark-txt">${s?starStr(s):'Mark'}</span> ▾</button>
+<div class="mark-menu">
+<div class="mark-sec"><span class="mark-label">⭐ Star</span><div class="star-row">${st}<button class="star-btn none ${s?'':'active'}" data-star="0" onclick="setStar('${id}',0)">✕</button></div></div>
+<div class="mark-sec"><span class="mark-label">🎨 Colour</span><div class="swatch-row" data-color-id="${id}">${sw}</div></div>
+<button class="mark-done" onclick="closeMarkMenus()">Done</button>
+</div></div>`;
+}
+function paintMark(id){
+id=sid(id);const s=starOf(id),hex=hexOf(id),c=colorOf(id);
+document.querySelectorAll('.q-stars[data-stars-id="'+id+'"]').forEach(e=>e.textContent=starStr(s));
+document.querySelectorAll('.question-text[data-qtext-id="'+id+'"]').forEach(e=>e.style.color=hex||'');
+document.querySelectorAll('.mark-wrap[data-mark-id="'+id+'"]').forEach(w=>{
+const col=COLORS.find(x=>x.id===c)||COLORS[0];
+const dot=w.querySelector('.mark-dot');if(dot)dot.style.background=col.css;
+const tx=w.querySelector('.mark-txt');if(tx)tx.textContent=s?starStr(s):'Mark';
+w.querySelectorAll('.star-btn').forEach(b=>b.classList.toggle('active',Number(b.dataset.star)===s));
+w.classList.toggle('marked',!!(s||c!=='default'));
+});
+}
+window.toggleMarkMenu=function(ev,id){
+ev.stopPropagation();
+const wrap=document.querySelector('.mark-wrap[data-mark-id="'+id+'"]');if(!wrap)return;
+const wasOpen=wrap.classList.contains('open');
+closeMarkMenus();if(wasOpen)return;
+wrap.classList.add('open');
+const menu=wrap.querySelector('.mark-menu');menu.classList.remove('up');
+if(menu.getBoundingClientRect().bottom>window.innerHeight-12)menu.classList.add('up');
+};
+window.closeMarkMenus=function(){document.querySelectorAll('.mark-wrap.open').forEach(w=>w.classList.remove('open'));};
+window.setStar=function(id,n){
+id=sid(id);
+if(n)questionStars.set(id,n);else questionStars.delete(id);
+persist(id);paintMark(id);invalidateDoc();
+};
+window.setQuestionColor=function(id,color){orig.col(id,color);persist(id);paintMark(id);};
+window.clearMarks=function(){
+allQuestions.forEach(q=>{delete markStore[mkey(q.id)];questionStars.delete(String(q.id));questionColors.delete(String(q.id));});
+saveMarks();invalidateDoc();renderQuestionList();toast('এই chapter-এর সব mark মুছে গেছে');
+};
+/* ---------- question row (notes + mcq) ---------- */
+window.renderQuestionList=function(){restoreMarks();orig.list();};
+window.renderQuestionItem=function(q,n){
+const id=String(q.id),checked=selectedQuestions.has(id),layout=questionLayouts.get(id)||'half';
+const hex=hexOf(id),style=hex?` style="color:${hex}"`:'';
+const stars=`<span class="q-stars" data-stars-id="${id}">${starStr(starOf(id))}</span>`;
+const layoutHtml=columnMode==='double'?`
+<label class="layout-opt ${layout==='half'?'active':''}" data-lay-id="${id}" data-lay="half"><input type="radio" name="lay-${id}" ${layout==='half'?'checked':''} onchange="setLayout('${id}','half')"> Half</label>
+<label class="layout-opt ${layout==='full'?'active':''}" data-lay-id="${id}" data-lay="full"><input type="radio" name="lay-${id}" ${layout==='full'?'checked':''} onchange="setLayout('${id}','full')"> Full width</label>`:'';
+const cb=`<input type="checkbox" class="clay-check q-check" data-id="${id}" data-topic="${escapeAttr(groupKey(q))}" ${checked?'checked':''} onchange="toggleQuestion(this)">`;
+if(isMcq()){
+const opts=q._opts||q.options,ans=(q._ans===undefined?q.answerIndex:q._ans);
+const words=countWords(q.question)+opts.reduce((t,o)=>t+countWords(o),0);
+const oh=opts.map((o,i)=>`<span class="mcq-opt ${i===ans?'is-ans':''}"><b>${LETTERS[i]}.</b>${safeHtml(mdLite(o))}</span>`).join('');
+return `<div class="question-item" data-id="${id}"><div class="question-top">${cb}<div class="question-body">
+<div class="question-text"${style} data-qtext-id="${id}"><span class="q-badge">${n}</span>${safeHtml(mdLite(q.question))}${stars}</div>
+<div class="mcq-options">${oh}</div><div class="mcq-ansline">Ans: ${LETTERS[ans]}</div>
+${q.explanation?`<div class="mcq-exp">📖 ${safeHtml(cleanExp(q.explanation))}</div>`:''}
+<div class="row-tools"><span class="row-tag">${words} words</span><span class="row-tag">${escapeHtml(q.difficulty||'medium')}</span>${markControls(id)}${layoutHtml}</div>
+</div></div></div>`;
+}
+const ansImg=q.answer_image||q.answerimage||q['answer image']||'';
+const words=countWords(q.question)+countWords(q.answer);
+let imgHtml='',ansImgHtml='';
+if(q.image&&String(q.image).trim())imgHtml=`<img src="${escapeAttr(String(q.image).trim())}" class="question-image" alt="" loading="lazy" onerror="this.style.display='none'">`;
+if(ansImg&&String(ansImg).trim())ansImgHtml=`<br><img src="${escapeAttr(String(ansImg).trim())}" class="answer-image" alt="" loading="lazy" onerror="this.style.display='none'">`;
+return `<div class="question-item" data-id="${id}"><div class="question-top">${cb}<div class="question-body">
+<div class="question-text"${style} data-qtext-id="${id}"><span class="q-badge">${n}</span>${q.question||''}${stars}</div>
+${imgHtml}
+<div class="answer-line"><strong>Ans:</strong> ${q.answer||''}${ansImgHtml}</div>
+<div class="row-tools"><span class="row-tag">${words} words</span>${markControls(id)}${layoutHtml}</div>
+</div></div></div>`;
+};
+/* ---------- stars + colour inside the PDF ---------- */
+function addStars(block,q){
+const s=starOf(q.id);if(!s)return;
+const qt=block.querySelector('.pdf-qtext');if(!qt)return;
+const sp=el('span','pdf-stars');sp.textContent=starStr(s);
+qt.parentNode.insertBefore(sp,qt.nextSibling);
+}
+window.makeBlock=function(q,num){const b=orig.block(q,num);addStars(b,q);return b;};
+window.makeMcqBlock=function(q,num,cfg){
+const b=orig.mcq(q,num,cfg);
+const c=resolveColor(q);
+if(c){const qd=b.querySelector('.pdf-question');if(qd)qd.style.color=c;}
+addStars(b,q);return b;
+};
+/* ---------- copy-locked export ---------- */
+window.exportPdf=async function(pageEls,filename){
+const {jsPDF}=window.jspdf;
+const base={orientation:'portrait',unit:'mm',format:'a4',compress:true};
+let pdf;
+if(copyLock){
+try{pdf=new jsPDF(Object.assign({},base,{encryption:{userPassword:'',ownerPassword:OWNER_PW,userPermissions:['print']}}));}
+catch(e){console.warn('Encryption not available, falling back to image-only PDF',e);pdf=new jsPDF(base);}
+}else{pdf=new jsPDF(base);}
+pdf.setProperties({title:`${currentChapters.join(', ')||'Quiz'} — WHY X!`,subject:`${currentSubject||''}`,author:wmOdd,creator:'WHY X! PDF Studio',keywords:`quiz, ${currentSubject||''}, A4`});
+const mobile=isMobile();
+for(let i=0;i<pageEls.length;i++){
+if(i>0)pdf.addPage();
+setProgress(8+(i/pageEls.length)*88);
+const canvas=await capture(pageEls[i]);
+const data=canvas.toDataURL('image/jpeg',mobile?0.92:0.95);
+pdf.addImage(data,'JPEG',0,0,210,297,undefined,'FAST');
+if(mobile){canvas.width=0;canvas.height=0;}
+await wait(mobile?120:30);
+}
+setProgress(100);await wait(120);
+pdf.save(filename);
+};
+window.openPDFModal=function(){orig.open();const cb=document.getElementById('mq-copylock');if(cb)cb.checked=copyLock;};
+/* ---------- inject UI ---------- */
+function init(){
+const lt=document.querySelector('.list-tools');
+if(lt&&!document.getElementById('mq-clear-marks')){
+const b=document.createElement('button');b.className='tool-btn';b.id='mq-clear-marks';
+b.textContent='🧹 Marks clear';b.onclick=function(){clearMarks();};lt.appendChild(b);
+}
+const body=document.querySelector('#pdf-modal .sheet-body'),lock=body&&body.querySelector('.lock-card');
+if(lock&&!document.getElementById('mq-copylock')){
+const sec=document.createElement('section');sec.className='field';
+sec.innerHTML='<div class="field-head"><span class="field-label">PDF security</span><span class="field-hint">image-only pages</span></div>'+
+'<label class="switch-row"><input type="checkbox" id="mq-copylock"> 🔒 Copy lock <small>(কপি/এডিট বন্ধ · শুধু পড়া + প্রিন্ট)</small></label>'+
+'<div class="row-tag" style="margin-top:.35rem">প্রতিটা পাতা ছবি হিসেবে যায় — টেক্সট সিলেক্ট বা কপি করা যায় না।</div>';
+body.insertBefore(sec,lock);
+const cb=sec.querySelector('#mq-copylock');cb.checked=copyLock;
+cb.onchange=function(){copyLock=this.checked;try{localStorage.setItem('whyx-pdf-copylock',copyLock?'1':'0');}catch(e){}invalidateDoc();};
+}
+}
+document.addEventListener('click',e=>{if(!e.target.closest||!e.target.closest('.mark-wrap'))closeMarkMenus();});
+document.addEventListener('keydown',e=>{if(e.key==='Escape')closeMarkMenus();});
+if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',init);else init();
+})();
+</script>
+<!-- ============ /ADD-ON ============ -->
 </body>
 </html>
